@@ -10,6 +10,7 @@ from routes.cashflow import cashflow_bp
 from routes.api import api_bp
 from routes.money import money_bp
 from routes.portfolio import portfolio_bp
+from routes.gift import gift_bp
 
 def register_routes(app: Flask):
     app.register_blueprint(auth_bp)
@@ -19,3 +20,4 @@ def register_routes(app: Flask):
     app.register_blueprint(api_bp)
     app.register_blueprint(money_bp)
     app.register_blueprint(portfolio_bp)
+    app.register_blueprint(gift_bp)

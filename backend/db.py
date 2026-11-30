@@ -117,13 +117,30 @@ def init_portfolio():
                 if col not in have:
                     cur.execute(f"ALTER TABLE portfolio_price ADD COLUMN {col} REAL;")
 
+# ------------------------------ [Gift: massage tickets] ------------------------------
+def init_gift():
+    """gift_ticket: massage tickets on the Gift page (minutes, comma-separated body parts,
+       Hungarian message, expiry date, status available/used). Seeded with 54 tickets once."""
+    with get_cursor() as cur:
+        if IS_POSTGRES:
+            cur.execute("""CREATE TABLE IF NOT EXISTS gift_ticket (
+                id SERIAL PRIMARY KEY, minutes INTEGER NOT NULL, parts VARCHAR(100) NOT NULL, title VARCHAR(150) NOT NULL,
+                message VARCHAR(500), expires DATE NOT NULL, status VARCHAR(20) DEFAULT 'available', used_at TIMESTAMP);""")
+        else:
+            cur.execute("""CREATE TABLE IF NOT EXISTS gift_ticket (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, minutes INTEGER NOT NULL, parts TEXT NOT NULL, title TEXT NOT NULL,
+                message TEXT, expires TEXT NOT NULL, status TEXT DEFAULT 'available', used_at TEXT);""")
+        import gift_service
+        gift_service.seed_if_empty(cur)
+
 # ------------------------------ [Initialize All Tables] ------------------------------
-# Tables: expense_record, income_record, expense_target, money_log, portfolio_tx, portfolio_price
+# Tables: expense_record, income_record, expense_target, money_log, portfolio_tx, portfolio_price, gift_ticket
 def init_all():
     init_db()
     init_targets()
     init_money_log()
     init_portfolio()
+    init_gift()
     if not IS_POSTGRES:
         conn.commit()
 
