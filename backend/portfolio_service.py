@@ -274,15 +274,64 @@ def _fx_now(ccy):
 
 
 # ------------------------------ [valuation core] ------------------------------
+_SUM = ("quantity", "cost_ccy", "cost_huf", "value_ccy", "value_huf", "day_change_huf", "realized_huf")
+
 def compute(txs, prices, as_of, price_at, fx_at):
-    """Positions as of `as_of`.
+    """Positions as of `as_of`, like real accounts: every platform keeps its own books (its own
+    cash, its own lots - a sale on one platform never uses cost from another), then positions
+    with the same security / currency are merged for display."""
+    plats = {}
+    for t in txs:
+        plats.setdefault(t.get("platform") or "", []).append(t)
+    if len(plats) <= 1:
+        return _compute_one(txs, prices, as_of, price_at, fx_at)
+    # Quantity updates carry no platform: only applied where the fund is held on a single platform
+    owners = {}
+    for t in txs:
+        if t["type"] == "manual":
+            owners.setdefault((t["name"], t["currency"]), set()).add(t.get("platform") or "")
+    merged, matured, fx_log, realized = {}, [], [], 0.0
+    for plat, sub in plats.items():
+        pr = [u for u in prices if not u.get("quantity") or owners.get((u["name"], u["currency"])) == {plat}]
+        pos, m, f, r = _compute_one(sub, pr, as_of, price_at, fx_at)
+        matured += m; fx_log += f; realized += r
+        for p in pos:
+            q = merged.get(p["key"])
+            if not q:
+                merged[p["key"]] = dict(p)
+                continue
+            for k in _SUM:
+                if p.get(k) is not None:
+                    q[k] = (q.get(k) or 0) + p[k]
+            q["since"] = min(q["since"], p["since"])
+    out = list(merged.values())
+    for p in out:                                    # re-derive ratios from the merged sums
+        if p["type"] == "cash":
+            p["avg_cost"] = p["cost_huf"] / p["quantity"]
+        elif p.get("quantity"):
+            p["avg_cost"] = p["cost_ccy"] / p["quantity"]
+        p["pl_huf"] = p["value_huf"] - p["cost_huf"]
+        p["pl_pct"] = (p["pl_huf"] / p["cost_huf"] * 100) if p["cost_huf"] else 0.0
+        p["pl_ccy"] = 0.0 if p["type"] == "cash" else p["value_ccy"] - p["cost_ccy"]
+        p["pl_ccy_pct"] = (p["pl_ccy"] / p["cost_ccy"] * 100) if p["cost_ccy"] else 0.0
+        p["inv_pl_huf"] = p["pl_ccy"] * p["rate_now"]
+        p["fx_pl_huf"] = p["pl_huf"] - p["inv_pl_huf"]
+        p["buy_rate"] = p["cost_huf"] / p["cost_ccy"] if p["cost_ccy"] else None
+    fx_log.sort(key=lambda t: (t["date"], t["id"]))
+    return out, matured, fx_log, realized
+
+
+def _compute_one(txs, prices, as_of, price_at, fx_at):
+    """Positions of one set of books as of `as_of`.
     price_at(symbol) -> (price, previous) or None; fx_at(ccy, date) -> HUF per unit.
 
     The portfolio is HUF-denominated, so every foreign-currency movement goes through a cash
     ledger per currency (balance + HUF cost, average-cost method):
       * FX change HUF -> X adds X cash; X -> HUF removes it (realized P/L); X -> Y moves the cost.
       * Buying a non-HUF security or bond spends that currency's cash; the security inherits the
-        HUF cost of the cash used. Selling (or a bond maturing) puts the proceeds back into cash.
+        HUF cost of the cash used. Selling (or a bond maturing) puts the proceeds back into cash
+        at the position's original HUF rate - no new currency is "bought" on the sell day, so
+        realized P/L is the investment result and the FX effect stays in the cash position.
       * Spending more cash than held: the shortfall counts as new money in at that day's rate.
       * external=1 buys ("paid with money from outside") do not touch cash: as if the currency arrived
         and was spent the same day. Cost = amount x HUF rate of the purchase date.
@@ -332,7 +381,8 @@ def compute(txs, prices, as_of, price_at, fx_at):
         if kind == "mature":                       # face value is paid out
             md = _d(t["maturity"])
             cost = bond_cost.pop(t["id"], 0.0)
-            proceeds_huf = t["face_value"] if ccy == "HUF" else t["face_value"] * fx_at(ccy, md)
+            # Foreign payout keeps the rate the bond was bought at (see SELL below)
+            proceeds_huf = t["face_value"] if ccy == "HUF" else t["face_value"] * (cost / t["amount"] if cost else fx_at(ccy, md))
             realized_other += proceeds_huf - cost
             if ccy != "HUF":
                 add_cash(ccy, t["face_value"], proceeds_huf, md)
@@ -369,13 +419,20 @@ def compute(txs, prices, as_of, price_at, fx_at):
         else:
             frac = min(t["quantity"] / p["qty"], 1) if p["qty"] else 0
             removed_huf = p["cost_huf"] * frac
+            # HUF rate at which this position's currency was originally acquired (not the sell-day rate)
+            buy_rate = p["cost_huf"] / p["cost_ccy"] if p["cost_ccy"] > 1e-9 else fx_at(ccy, td)
             p["cost_ccy"] -= p["cost_ccy"] * frac
             p["cost_huf"] -= removed_huf
             p["qty"] -= t["quantity"]
-            proceeds_huf = t["amount"] if ccy == "HUF" else t["amount"] * fx_at(ccy, td)
+            if ccy == "HUF":
+                proceeds_huf = t["amount"]
+            else:
+                # The proceeds are the same foreign currency coming back, so they keep its original
+                # HUF rate: realized P/L = investment result only; the currency effect stays
+                # unrealized in the cash position until it is changed back to HUF.
+                proceeds_huf = t["amount"] * buy_rate
+                add_cash(ccy, t["amount"], proceeds_huf, td)
             p["realized_huf"] += proceeds_huf - removed_huf
-            if ccy != "HUF":
-                add_cash(ccy, t["amount"], proceeds_huf, td)   # sale proceeds stay in the portfolio as cash
         p["last_tx_price"], p["last_tx_date"] = (t["price"] or unit), t["date"]
 
     positions, realized = [], realized_other
