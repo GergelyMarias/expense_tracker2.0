@@ -133,14 +133,29 @@ def init_gift():
         import gift_service
         gift_service.seed_if_empty(cur)
 
+# ------------------------------ [Grid cell comments] ------------------------------
+def init_comments():
+    """cell_comment: free-text note on one cell of a month grid (Targets / CashFlow).
+       Kept apart from the value tables because saving a cell deletes and re-inserts its rows."""
+    with get_cursor() as cur:
+        if IS_POSTGRES:
+            cur.execute("""CREATE TABLE IF NOT EXISTS cell_comment (
+                id SERIAL PRIMARY KEY, grid VARCHAR(30) NOT NULL, label VARCHAR(200) NOT NULL, period CHAR(7) NOT NULL,
+                text TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE (grid, label, period));""")
+        else:
+            cur.execute("""CREATE TABLE IF NOT EXISTS cell_comment (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, grid TEXT NOT NULL, label TEXT NOT NULL, period TEXT NOT NULL,
+                text TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE (grid, label, period));""")
+
 # ------------------------------ [Initialize All Tables] ------------------------------
-# Tables: expense_record, income_record, expense_target, money_log, portfolio_tx, portfolio_price, gift_ticket
+# Tables: expense_record, income_record, expense_target, money_log, portfolio_tx, portfolio_price, gift_ticket, cell_comment
 def init_all():
     init_db()
     init_targets()
     init_money_log()
     init_portfolio()
     init_gift()
+    init_comments()
     if not IS_POSTGRES:
         conn.commit()
 

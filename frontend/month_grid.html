@@ -103,6 +103,21 @@
         .chart-box { height: 460px; position: relative; }
         .empty { color: var(--muted); padding: 1.2rem .5rem; display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; font-size: .9rem; }
 
+        /* ------------------------------ Cell comments ------------------------------ */
+        td.mc { position: relative; }
+        .cbtn { position: absolute; top: 1px; right: 1px; width: 14px; height: 14px; padding: 0; border: none; background: transparent; cursor: pointer; opacity: 0; font-size: 10px; line-height: 14px; color: var(--muted); }
+        td.mc:hover .cbtn, .cbtn:focus-visible { opacity: 1; }
+        /* Cell with a comment: orange corner triangle, always visible */
+        td.has-comment .cbtn { opacity: 1; font-size: 0; width: 0; height: 0; border-style: solid; border-width: 0 9px 9px 0; border-color: transparent #e67e22 transparent transparent; border-top-right-radius: 3px; }
+        td.has-comment .cbtn:hover { border-right-color: #c0611a; }
+        .cpop { position: absolute; z-index: 20; width: 280px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgba(20,30,50,.16); padding: .7rem; }
+        .cpop .ctitle { font-size: .75rem; font-weight: 700; color: var(--text-2); margin-bottom: .45rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .cpop textarea { width: 100%; min-height: 80px; resize: vertical; padding: .5rem; border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: .85rem; }
+        .cpop textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(64,115,158,.12); }
+        .cpop .cact { display: flex; gap: .4rem; margin-top: .5rem; align-items: center; }
+        .cpop .cact button { border-radius: 7px; padding: .35rem .8rem; font: inherit; font-size: .8rem; font-weight: 700; cursor: pointer; }
+        .cpop .cact .hint { margin-right: auto; font-size: .7rem; color: var(--muted); }
+
         @media (max-width: 700px) { body { padding: 1rem; } .toolbar .right { margin-left: 0; width: 100%; justify-content: flex-end; } }
         @media (prefers-reduced-motion: reduce) { .table-card { animation: none; } }
     </style>
@@ -178,11 +193,14 @@
                         {% for m, name in months %}
                         {% set v = matrix[cat].get(m) %}
                         {% set s = '{:,.0f}'.format(v).replace(',', '.') if v is not none else '' %}
+                        {% set cm = comments.get(cat, {}).get(m) %}
+                        <td class="mc{% if cm %} has-comment{% endif %}"{% if cm %} data-comment="{{ cm }}"{% endif %}>
                         {% if m in locked.get(cat, []) %}
-                        <td><input type="text" data-month="{{ m }}" value="{{ s }}" data-orig="{{ s }}" disabled class="locked" title="Future month: taken from the Expense Targets total"></td>
+                        <input type="text" data-month="{{ m }}" value="{{ s }}" data-orig="{{ s }}" disabled class="locked" title="Future month: taken from the Expense Targets total">
                         {% else %}
-                        <td><input type="text" inputmode="numeric" data-month="{{ m }}" value="{{ s }}" data-orig="{{ s }}"></td>
+                        <input type="text" inputmode="numeric" data-month="{{ m }}" value="{{ s }}" data-orig="{{ s }}">
                         {% endif %}
+                        <button type="button" class="cbtn" tabindex="-1" aria-label="Comment"{% if cm %} title="{{ cm }}"{% endif %}>💬</button></td>
                         {% endfor %}
                     </tr>
                     {% endfor %}
@@ -362,12 +380,14 @@ function addRow(name, values = {}) {
     tr.appendChild(total);
     for (let m = 1; m <= 12; m++) {
         const td = document.createElement('td');
+        td.className = 'mc';
         const inp = document.createElement('input');
         Object.assign(inp, { type: 'text', inputMode: 'numeric' });
         inp.dataset.month = m;
         inp.dataset.orig = '';
         inp.value = values[m] != null ? fmt(values[m]) : '';
         td.appendChild(inp);
+        td.insertAdjacentHTML('beforeend', '<button type="button" class="cbtn" tabindex="-1" aria-label="Comment">💬</button>');
         tr.appendChild(td);
     }
     tbody.appendChild(tr);
@@ -413,6 +433,67 @@ document.getElementById('copyPrevBtn')?.addEventListener('click', async e => {
         e.target.disabled = false;
     }
 });
+
+// ------------------------------ [Cell comments] ------------------------------
+// 💬 on hover opens a popover; a saved comment shows as an orange corner and a tooltip.
+// Comments save immediately (independent of the value Save button).
+let cpop = null;
+function closeComment() { cpop?.remove(); cpop = null; }
+function setCellComment(td, text) {
+    const btn = td.querySelector('.cbtn');
+    td.classList.toggle('has-comment', !!text);
+    if (text) { td.dataset.comment = text; btn.title = text; } else { delete td.dataset.comment; btn.removeAttribute('title'); }
+}
+function openComment(td) {
+    closeComment();
+    const month = +td.querySelector('input').dataset.month;
+    const category = td.closest('tr').dataset.category;
+    const had = td.dataset.comment || '';
+    cpop = document.createElement('div');
+    cpop.className = 'cpop';
+    cpop.innerHTML = `<div class="ctitle"></div><textarea maxlength="2000" placeholder="Add a comment…"></textarea>
+        <div class="cact"><span class="hint">Ctrl+Enter to save</span>
+        <button type="button" class="btn-discard" data-act="del"${had ? '' : ' hidden'}>Delete</button>
+        <button type="button" class="btn-discard" data-act="cancel">Cancel</button>
+        <button type="button" class="btn-save" data-act="save">Save</button></div>`;
+    cpop.querySelector('.ctitle').textContent = `${category} · ${new Date(YEAR, month - 1).toLocaleString('en', { month: 'long' })} ${YEAR}`;
+    const ta = cpop.querySelector('textarea');
+    ta.value = had;
+    document.body.appendChild(cpop);
+    const r = td.getBoundingClientRect();
+    cpop.style.top = (window.scrollY + r.bottom + 4) + 'px';
+    cpop.style.left = (window.scrollX + Math.max(8, Math.min(r.left, document.documentElement.clientWidth - cpop.offsetWidth - 8))) + 'px';
+    ta.focus();
+
+    async function send(del) {
+        const text = del ? '' : ta.value.trim();
+        if (!del && text === had) return closeComment();
+        if (del && !confirm('Delete this comment?')) return;
+        try {
+            const res = await fetch(API + '/comment', {
+                method: text ? 'PUT' : 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ year: YEAR, month, category, text })
+            });
+            if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
+            setCellComment(td, text);
+            closeComment();
+            setStatus(text ? 'Comment saved' : 'Comment deleted');
+        } catch (err) { setStatus('Comment failed: ' + err.message, true); }
+    }
+    cpop.addEventListener('click', e => {
+        const act = e.target.dataset.act;
+        if (act === 'save') send(false); else if (act === 'del') send(true); else if (act === 'cancel') closeComment();
+    });
+    ta.addEventListener('keydown', e => {
+        if (e.key === 'Escape') closeComment();
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(false);
+    });
+}
+tbody.addEventListener('click', e => { const b = e.target.closest('.cbtn'); if (b) openComment(b.closest('td')); });
+// Right-click a cell also opens its comment
+tbody.addEventListener('contextmenu', e => { const td = e.target.closest('td.mc'); if (td) { e.preventDefault(); openComment(td); } });
+document.addEventListener('mousedown', e => { if (cpop && !cpop.contains(e.target) && !e.target.closest('.cbtn')) closeComment(); });
 
 // ------------------------------ [Top + bottom scrollbars] ------------------------------
 function addTopScrollbar(area) {

@@ -78,6 +78,16 @@ class GridStore:
         return cur.rowcount
 
 
+def _comments_for_year(grid, year):
+    """{label: {month: text}} for one grid and year."""
+    with get_cursor() as c:
+        c.execute(f"SELECT label, period, text FROM cell_comment WHERE grid = {P} AND period LIKE {P}", (grid, f"{year}-%"))
+        out = {}
+        for r in c.fetchall():
+            out.setdefault(r["label"], {})[int(r["period"][5:7])] = r["text"]
+        return out
+
+
 def _ordered(matrix):
     """Biggest total first; ties alphabetically."""
     return sorted(matrix, key=lambda k: (-sum(matrix[k].values()), k.lower()))
@@ -123,6 +133,7 @@ def make_grid_blueprint(name, page_url, api_url, store, page, before_read=None, 
             years=list(range(min(recorded | {date.today().year}), 2101)),
             months=[(i, calendar.month_name[i]) for i in range(1, 13)],
             labels=_ordered(matrix),
+            comments=_comments_for_year(name, year),
             matrix=matrix,
             locked={k: sorted(v) for k, v in lock.items()},
             auto_only=auto_only,
@@ -186,6 +197,28 @@ def make_grid_blueprint(name, page_url, api_url, store, page, before_read=None, 
             c.connection.commit()
         return jsonify(ok=True, saved=len(parsed))
 
+    @bp.route(f"{api_url}/comment", methods=["PUT", "DELETE"], endpoint="comment")
+    def comment():
+        """Body: {"year": 2026, "month": 1-12, "category": str, "text": str}. Empty text (or DELETE) removes it."""
+        if not session.get("logged_in"):
+            return jsonify(error="unauthorized"), 401
+        data = request.get_json(silent=True) or {}
+        try:
+            year, month = int(data["year"]), int(data["month"])
+            label = str(data["category"]).strip()
+            text = "" if request.method == "DELETE" else str(data.get("text") or "").strip()
+            if not label or not 1 <= month <= 12 or len(text) > 2000:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            return jsonify(error="invalid input"), 400
+        period = f"{year}-{month:02d}"
+        with get_cursor() as c:
+            c.execute(f"DELETE FROM cell_comment WHERE grid = {P} AND label = {P} AND period = {P}", (name, label, period))
+            if text:
+                c.execute(f"INSERT INTO cell_comment (grid, label, period, text) VALUES ({P},{P},{P},{P})", (name, label, period, text))
+            c.connection.commit()
+        return jsonify(ok=True, text=text)
+
     if page.get("allow_delete_all"):
         @bp.route(f"{api_url}/<int:year>", methods=["DELETE"], endpoint="delete_year")
         def delete_year(year):
@@ -193,6 +226,7 @@ def make_grid_blueprint(name, page_url, api_url, store, page, before_read=None, 
                 return jsonify(error="unauthorized"), 401
             with get_cursor() as c:
                 deleted = store.delete_year(c, year)
+                c.execute(f"DELETE FROM cell_comment WHERE grid = {P} AND period LIKE {P}", (name, f"{year}-%"))
                 if after_write:
                     after_write(c)
                 c.connection.commit()
